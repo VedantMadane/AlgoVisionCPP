@@ -74,10 +74,12 @@ void SearchingAlgorithms::startSearching() {
     m_elapsedTime = 0.f;
     m_timerClock.restart();
 
-    // Reset colors
-    const Theme& theme = ThemeManager::getInstance().getCurrentTheme();
-    for (auto& color : m_colors) {
-        color = theme.normal;
+    {
+        std::lock_guard<std::mutex> lock(m_arrayMutex);
+        const Theme& theme = ThemeManager::getInstance().getCurrentTheme();
+        for (auto& color : m_colors) {
+            color = theme.normal;
+        }
     }
 
     m_workerThread = std::thread(&SearchingAlgorithms::runSearchLoop, this);
@@ -86,7 +88,11 @@ void SearchingAlgorithms::startSearching() {
 void SearchingAlgorithms::stopSearching() {
     m_searching = false;
     m_paused = false;
+    m_stepRequested = true;
     if (m_workerThread.joinable()) {
+        if (m_workerThread.get_id() == std::this_thread::get_id()) {
+            return;
+        }
         m_workerThread.join();
     }
 }
@@ -104,8 +110,20 @@ void SearchingAlgorithms::waitCheck() {
         }
     }
 
+    if (!m_searching) {
+        throw std::runtime_error("Interrupted");
+    }
+
     if (m_delayMs > 0) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(m_delayMs));
+        int remaining = m_delayMs.load();
+        while (remaining > 0 && m_searching) {
+            int slice = remaining > 5 ? 5 : remaining;
+            std::this_thread::sleep_for(std::chrono::milliseconds(slice));
+            remaining -= slice;
+        }
+        if (!m_searching) {
+            throw std::runtime_error("Interrupted");
+        }
     }
 }
 

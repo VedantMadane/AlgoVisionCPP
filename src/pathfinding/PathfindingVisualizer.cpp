@@ -93,7 +93,11 @@ void PathfindingVisualizer::startAlgorithm() {
 void PathfindingVisualizer::stopAlgorithm() {
     m_running = false;
     m_paused = false;
+    m_stepRequested = true;
     if (m_workerThread.joinable()) {
+        if (m_workerThread.get_id() == std::this_thread::get_id()) {
+            return;
+        }
         m_workerThread.join();
     }
 }
@@ -111,8 +115,20 @@ void PathfindingVisualizer::waitCheck() {
         }
     }
 
+    if (!m_running) {
+        throw std::runtime_error("Interrupted");
+    }
+
     if (m_delayMs > 0) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(m_delayMs));
+        int remaining = m_delayMs.load();
+        while (remaining > 0 && m_running) {
+            int slice = remaining > 5 ? 5 : remaining;
+            std::this_thread::sleep_for(std::chrono::milliseconds(slice));
+            remaining -= slice;
+        }
+        if (!m_running) {
+            throw std::runtime_error("Interrupted");
+        }
     }
 }
 

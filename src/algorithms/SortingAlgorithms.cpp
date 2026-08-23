@@ -70,19 +70,28 @@ void SortingAlgorithms::startSorting() {
     m_elapsedTime = 0.f;
     m_timerClock.restart();
 
-    // Reset bar colors to normal before starting
-    const Theme& theme = ThemeManager::getInstance().getCurrentTheme();
-    for (auto& color : m_colors) {
-        color = theme.normal;
+    // Reset bar colors under the same mutex render() uses to avoid races.
+    {
+        std::lock_guard<std::mutex> lock(m_arrayMutex);
+        const Theme& theme = ThemeManager::getInstance().getCurrentTheme();
+        for (auto& color : m_colors) {
+            color = theme.normal;
+        }
     }
 
     m_workerThread = std::thread(&SortingAlgorithms::runSortingLoop, this);
 }
 
 void SortingAlgorithms::stopSorting() {
+    // Signal worker first (atomics); never hold m_arrayMutex while joining.
     m_sorting = false;
     m_paused = false;
+    m_stepRequested = true; // wake step-waiters promptly
     if (m_workerThread.joinable()) {
+        // Joining from the worker itself would deadlock.
+        if (m_workerThread.get_id() == std::this_thread::get_id()) {
+            return;
+        }
         m_workerThread.join();
     }
 }
@@ -92,6 +101,7 @@ void SortingAlgorithms::waitCheck() {
         throw std::runtime_error("Interrupted");
     }
 
+    // Re-check m_sorting so reset/stop unblocks promptly (no hang on pause).
     while (m_paused && m_sorting) {
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
         if (m_stepRequested) {
@@ -100,8 +110,21 @@ void SortingAlgorithms::waitCheck() {
         }
     }
 
+    if (!m_sorting) {
+        throw std::runtime_error("Interrupted");
+    }
+
     if (m_delayMs > 0) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(m_delayMs));
+        // Chunked sleep so reset mid-delay is responsive.
+        int remaining = m_delayMs.load();
+        while (remaining > 0 && m_sorting) {
+            int slice = remaining > 5 ? 5 : remaining;
+            std::this_thread::sleep_for(std::chrono::milliseconds(slice));
+            remaining -= slice;
+        }
+        if (!m_sorting) {
+            throw std::runtime_error("Interrupted");
+        }
     }
 }
 
